@@ -43,6 +43,7 @@ from ...constants import (
     TOKEN_2022_PROGRAM_ADDRESS,
     TOKEN_PROGRAM_ADDRESS,
 )
+from ...errors import TransactionOnchainFailureError
 from ...settlement_cache import SettlementCache
 from ...signer import FacilitatorSvmSigner
 from ...types import ExactSvmPayload
@@ -58,6 +59,7 @@ from ...utils import (
     transaction_message_hash,
     transaction_size_exceeded,
 )
+from ..instruction_layout import _is_fee_payer_isolated
 
 
 class ExactSvmSchemeV1:
@@ -193,16 +195,15 @@ class ExactSvmSchemeV1:
 
         # Version allowlist, checked before any signature or instruction check:
         # every check below reads its fee policy from version-specific structure.
-        if not is_accepted_transaction_version(
-            get_transaction_version(tx.message), self._transaction_versions
-        ):
+        version = get_transaction_version(tx.message)
+        if not is_accepted_transaction_version(version, self._transaction_versions):
             return VerifyResponse(
                 is_valid=False, invalid_reason=ERR_UNSUPPORTED_TRANSACTION_VERSION, payer=""
             )
 
         # Size limit of the message version (§1.5): 1232 bytes for legacy and
         # version 0, 4096 for version 1. The decoder accepts larger payloads.
-        if transaction_size_exceeded(svm_payload.transaction, get_transaction_version(tx.message)):
+        if transaction_size_exceeded(svm_payload.transaction, version):
             return VerifyResponse(
                 is_valid=False, invalid_reason=ERR_TRANSACTION_SIZE_EXCEEDED, payer=""
             )
@@ -211,9 +212,6 @@ class ExactSvmSchemeV1:
         instructions = message.instructions
         static_accounts = list(message.account_keys)
 
-        # Instruction count and compute budget: a ComputeBudget prefix on
-        # legacy and version 0 (transfer at index 2), message.config on
-        # version 1 (transfer at index 0, no ComputeBudget instruction).
         budget_error, transfer_index = check_exact_compute_budget(message)
         if budget_error:
             return VerifyResponse(is_valid=False, invalid_reason=budget_error, payer="")
@@ -236,6 +234,15 @@ class ExactSvmSchemeV1:
         if transfer_program != token_program and transfer_program != token_2022_program:
             return VerifyResponse(
                 is_valid=False, invalid_reason=ERR_NO_TRANSFER_INSTRUCTION, payer=payer
+            )
+
+        # A compiled message has no per-instruction signer flag: any instruction that
+        # lists the fee payer gets it as a writable signer, so no instruction may.
+        if not _is_fee_payer_isolated(
+            static_accounts, list(instructions), Pubkey.from_string(fee_payer_str)
+        ):
+            return VerifyResponse(
+                is_valid=False, invalid_reason=ERR_FEE_PAYER_TRANSFERRING, payer=payer
             )
 
         # Verify optional instructions (if present)
@@ -397,16 +404,24 @@ class ExactSvmSchemeV1:
             extra = requirements.extra or {}
             fee_payer = extra["feePayer"]
 
-            # Sign transaction with the feePayer's signer
             fully_signed_tx = self._signer.sign_transaction(
                 svm_payload.transaction, fee_payer, network
             )
 
-            # Send transaction to network
             signature = self._signer.send_transaction(fully_signed_tx, network)
 
-            # Wait for confirmation
-            self._signer.confirm_transaction(signature, network)
+            try:
+                self._signer.confirm_transaction(signature, network)
+            except TransactionOnchainFailureError as e:
+                self._settlement_cache.delete(tx_key)
+                return SettleResponse(
+                    success=False,
+                    error_reason=ERR_TRANSACTION_FAILED,
+                    error_message=str(e),
+                    transaction=signature,
+                    network=network,
+                    payer=verify_result.payer or "",
+                )
 
             return SettleResponse(
                 success=True,
