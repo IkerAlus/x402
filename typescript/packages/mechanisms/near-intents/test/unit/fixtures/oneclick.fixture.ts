@@ -99,7 +99,8 @@ export function createFakeOneClick(options: { tokens?: Token[] } = {}): FakeOneC
     swapDetails: {
       depositedAmount: null,
       amountIn: null,
-      amountOut: null,
+      amountOut: q.status === "SUCCESS" ? String(q.quote.amountOut) : null,
+      intentHashes: q.status === "SUCCESS" ? ["fake-intent-hash"] : [],
       refundedAmount: "0",
       refundReason: null,
       originChainTxHashes:

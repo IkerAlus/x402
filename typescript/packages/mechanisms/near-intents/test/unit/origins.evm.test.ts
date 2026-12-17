@@ -173,3 +173,130 @@ describe("createEvmOrigin bound to a network", () => {
     expect(chain.writes).toHaveLength(0);
   });
 });
+
+describe("createEvmOrigin readTransfer", () => {
+  const quoted = { network: "eip155:8453", payTo: DEPOSIT, asset: USDC_BASE, amount: "1000000" };
+
+  it("uses lowercase hex as the canonical encoding", () => {
+    const origin = createEvmOrigin();
+    expect(origin.canonicalAddress(DEPOSIT)).toBe(DEPOSIT.toLowerCase());
+    expect(origin.canonicalAddress(USDC_BASE)).toBe("0x833589fcd6edb6e08f4c7c32d4f71b54bda02913");
+    expect(origin.canonicalTransactionId(`0x${"AB".repeat(32)}`)).toBe(TX);
+  });
+
+  it("reports a transaction without a receipt as not found, even after its broadcast", async () => {
+    const chain = createFakeEvmChain();
+    const origin = createEvmOrigin({ publicClient: chain.publicClient });
+    expect(await origin.readTransfer!(quoted, TX)).toEqual({ state: "not_found" });
+    chain.broadcast(TX);
+    expect(await origin.readTransfer!(quoted, TX)).toEqual({ state: "not_found" });
+  });
+
+  it("reports a reverted transaction as failed", async () => {
+    const chain = createFakeEvmChain();
+    const origin = createEvmOrigin({ publicClient: chain.publicClient });
+    chain.mine(TX, [transfer()], "reverted");
+    expect(await origin.readTransfer!(quoted, TX)).toEqual({ state: "failed" });
+  });
+
+  it("reports transfers that do not reach the instrument as no transfer", async () => {
+    const chain = createFakeEvmChain();
+    const origin = createEvmOrigin({ publicClient: chain.publicClient });
+    const cases: [Hash, FakeTransfer[]][] = [
+      [`0x${"01".repeat(32)}`, [transfer({ to: OTHER })]],
+      [`0x${"02".repeat(32)}`, [transfer({ asset: OTHER })]],
+      [`0x${"03".repeat(32)}`, []],
+    ];
+    for (const [hash, transfers] of cases) {
+      chain.mine(hash, transfers);
+      expect(await origin.readTransfer!(quoted, hash)).toEqual({ state: "no_transfer" });
+    }
+    chain.mine(TX, [transfer()]);
+    expect(await origin.readTransfer!({ ...quoted, depositMemo: "777" }, TX)).toEqual({
+      state: "no_transfer",
+    });
+  });
+
+  it("requires one transfer of at least the amount", async () => {
+    const chain = createFakeEvmChain();
+    const origin = createEvmOrigin({ publicClient: chain.publicClient });
+    const below = `0x${"04".repeat(32)}` as Hash;
+    chain.mine(below, [transfer({ amount: 999_999n }), transfer({ amount: 1n })]);
+    expect(await origin.readTransfer!(quoted, below)).toEqual({ state: "insufficient" });
+    const exact = `0x${"05".repeat(32)}` as Hash;
+    chain.mine(exact, [transfer()]);
+    expect(await origin.readTransfer!(quoted, exact)).toEqual({ state: "final", payer: PAYER });
+    const mixed = `0x${"06".repeat(32)}` as Hash;
+    chain.mine(mixed, [transfer({ amount: 5n }), transfer({ amount: 2_000_000n, from: OTHER })]);
+    expect(await origin.readTransfer!(quoted, mixed)).toEqual({ state: "final", payer: OTHER });
+  });
+
+  it("matches the instrument and the asset regardless of case", async () => {
+    const chain = createFakeEvmChain();
+    const origin = createEvmOrigin({ publicClient: chain.publicClient });
+    chain.mine(TX, [transfer()]);
+    const lowercase = { ...quoted, payTo: DEPOSIT.toLowerCase(), asset: USDC_BASE.toLowerCase() };
+    expect(await origin.readTransfer!(lowercase, TX)).toEqual({ state: "final", payer: PAYER });
+  });
+
+  it("is final only at the configured number of confirmations", async () => {
+    const chain = createFakeEvmChain();
+    const origin = createEvmOrigin({
+      publicClient: chain.publicClient,
+      finality: { confirmations: 3 },
+    });
+    chain.mine(TX, [transfer()]);
+    expect(await origin.readTransfer!(quoted, TX)).toEqual({ state: "included", payer: PAYER });
+    chain.advance(1);
+    expect(await origin.readTransfer!(quoted, TX)).toEqual({ state: "included", payer: PAYER });
+    chain.advance(1);
+    expect(await origin.readTransfer!(quoted, TX)).toEqual({ state: "final", payer: PAYER });
+  });
+
+  it("is final only at or below the configured block tag", async () => {
+    const chain = createFakeEvmChain();
+    const origin = createEvmOrigin({
+      publicClient: chain.publicClient,
+      finality: { blockTag: "finalized" },
+    });
+    chain.mine(TX, [transfer()]);
+    chain.tags.safe = chain.blockOf(TX);
+    chain.tags.finalized = chain.blockOf(TX) - 1n;
+    expect(await origin.readTransfer!(quoted, TX)).toEqual({ state: "included", payer: PAYER });
+    chain.tags.finalized = chain.blockOf(TX);
+    expect(await origin.readTransfer!(quoted, TX)).toEqual({ state: "final", payer: PAYER });
+  });
+
+  it("refuses an amount that is not a base-unit integer", async () => {
+    const chain = createFakeEvmChain();
+    const origin = createEvmOrigin({ publicClient: chain.publicClient });
+    chain.mine(TX, [transfer()]);
+    for (const amount of ["", " ", "-5", "1e3", "0x10", "1.0"]) {
+      await expect(origin.readTransfer!({ ...quoted, amount }, TX)).rejects.toThrow(TypeError);
+    }
+    expect(await origin.readTransfer!(quoted, TX)).toEqual({ state: "final", payer: PAYER });
+  });
+
+  it("rejects an invalid policy, another network and RPC failures", async () => {
+    const chain = createFakeEvmChain();
+    for (const confirmations of [0, 1.5, -1]) {
+      expect(() => createEvmOrigin({ finality: { confirmations } })).toThrow(/positive integer/);
+    }
+    for (const finality of [{}, { blockTag: "latest" }, { confirmations: "3" }]) {
+      expect(() => createEvmOrigin({ finality: finality as never })).toThrow(/positive integer/);
+    }
+    const bound = createEvmOrigin({ network: "eip155:8453", publicClient: chain.publicClient });
+    await expect(bound.readTransfer!({ ...quoted, network: "eip155:1" }, TX)).rejects.toThrow(
+      /cannot serve eip155:1/,
+    );
+    const failing = {
+      ...chain.publicClient,
+      getTransactionReceipt: async () => {
+        throw new Error("rpc down");
+      },
+    };
+    const origin = createEvmOrigin({ publicClient: failing });
+    await expect(origin.readTransfer!(quoted, TX)).rejects.toThrow("rpc down");
+    expect(createEvmOrigin().readTransfer).toBeUndefined();
+  });
+});

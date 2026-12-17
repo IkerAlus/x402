@@ -57,3 +57,33 @@ export function outcomeOf(status: StatusResponse, txHash: string): Outcome {
       return { kind: "pending", status: status.status };
   }
 }
+
+const TERMINAL_FAILURES = ["REFUNDED", "FAILED", "KYT_BLOCKED"];
+
+export type DeliveryOutcome =
+  | { kind: "pending"; status: string }
+  | { kind: "delivered"; destinationTxHash?: string }
+  | { kind: "failed"; status: string; refundTo: string };
+
+/**
+ * Reads a `GET /v0/status` answer as the outcome of the delivery stage. `REFUNDED`, `FAILED`
+ * and `KYT_BLOCKED` are terminal failures. `SUCCESS` counts as delivered only with evidence
+ * that a swap ran: a positive `amountOut` and an intent hash. A `SUCCESS` without it, and
+ * every other status including ones 1Click does not document, is pending.
+ *
+ * @param status - Status response for the instrument
+ * @returns The outcome
+ */
+export function deliveryOutcome(status: StatusResponse): DeliveryOutcome {
+  if (TERMINAL_FAILURES.includes(status.status)) {
+    const { refundTo } = status.quoteResponse.quoteRequest;
+    return { kind: "failed", status: status.status, refundTo };
+  }
+  const { amountOut, intentHashes, destinationChainTxHashes } = status.swapDetails;
+  const swapped = /^[1-9]\d*$/.test(amountOut ?? "") && Boolean(intentHashes[0]);
+  if (status.status !== "SUCCESS" || !swapped) {
+    return { kind: "pending", status: status.status };
+  }
+  const destinationTxHash = destinationChainTxHashes[0]?.hash || undefined;
+  return { kind: "delivered", ...(destinationTxHash && { destinationTxHash }) };
+}

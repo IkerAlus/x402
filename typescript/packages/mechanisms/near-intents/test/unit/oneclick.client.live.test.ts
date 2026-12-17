@@ -44,6 +44,7 @@ describe("1Click client against live-shaped bodies", () => {
     expect(status!.swapDetails.amountIn).toBeUndefined();
     expect(status!.swapDetails.refundReason).toBeUndefined();
     expect(status!.swapDetails.depositedAmount).toBeUndefined();
+    expect(status!.swapDetails.intentHashes).toEqual([]);
   });
 
   it("treats 1Click's internal errors reported as 400 as unavailability", async () => {

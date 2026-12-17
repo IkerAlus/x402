@@ -10,13 +10,17 @@ export interface RateLimit {
  */
 export class TokenBucket {
   private readonly buckets = new Map<string, { tokens: number; updatedAt: number }>();
+  private readonly fullAfterMs: number;
+  private prunedAt = 0;
 
   /**
    * Creates a token bucket.
    *
    * @param limit - Burst size and refill rate
    */
-  constructor(private readonly limit: RateLimit) {}
+  constructor(private readonly limit: RateLimit) {
+    this.fullAfterMs = (limit.capacity / limit.refillPerMinute) * 60_000;
+  }
 
   /**
    * Takes one token for `key`.
@@ -26,7 +30,10 @@ export class TokenBucket {
    */
   take(key: string): boolean {
     const now = Date.now();
-    this.prune(now);
+    if (now - this.prunedAt >= this.fullAfterMs) {
+      this.prune(now);
+      this.prunedAt = now;
+    }
     const bucket = this.buckets.get(key) ?? { tokens: this.limit.capacity, updatedAt: now };
     const refilled = Math.min(
       this.limit.capacity,
@@ -43,9 +50,8 @@ export class TokenBucket {
    * @param now - Current time in milliseconds
    */
   private prune(now: number): void {
-    const fullAfterMs = (this.limit.capacity / this.limit.refillPerMinute) * 60_000;
     for (const [key, bucket] of this.buckets) {
-      if (now - bucket.updatedAt >= fullAfterMs) {
+      if (now - bucket.updatedAt >= this.fullAfterMs) {
         this.buckets.delete(key);
       }
     }

@@ -67,3 +67,6 @@ export const DEFAULT_TOKENS_TTL_MS = 600_000;
 
 /** Quote rate limit, applied per `refundTo` and per resource URL. */
 export const DEFAULT_QUOTE_RATE_LIMIT = { capacity: 10, refillPerMinute: 10 };
+
+/** Clock-skew allowance, in seconds, kept on top of a credential's expiry. */
+export const DEFAULT_SKEW_SECONDS = 60;

@@ -23,8 +23,14 @@ export interface FakeEvmChain {
   writes: { address: Address; functionName: string; args: readonly unknown[]; hash: Hash }[];
   /** Makes `hash` visible as an unmined transaction. */
   broadcast(hash: Hash): void;
-  /** Mines `hash` with one ERC-20 `Transfer` log per entry of `transfers`. */
+  /** Mines `hash` in a new block, with one ERC-20 `Transfer` log per entry of `transfers`. */
   mine(hash: Hash, transfers: FakeTransfer[], status?: "success" | "reverted"): void;
+  /** Mines `blocks` empty blocks on top of the head. */
+  advance(blocks: number): void;
+  /** Block numbers the `safe` and `finalized` tags answer with. */
+  tags: { safe: bigint; finalized: bigint };
+  /** Number of the block that includes `hash`. */
+  blockOf(hash: Hash): bigint;
   /** The next receipt wait for `hash` reports `replacement` instead, mined with `transfers`. */
   replace(hash: Hash, replacement: Hash, transfers: FakeTransfer[]): void;
 }
@@ -38,12 +44,22 @@ const ZERO_HASH = `0x${"0".repeat(64)}` as Hash;
  * @returns The fake chain and its handles
  */
 export function createFakeEvmChain(): FakeEvmChain {
-  const receipts = new Map<Hash, { status: "success" | "reverted"; logs: Log[] }>();
+  const receipts = new Map<
+    Hash,
+    { status: "success" | "reverted"; logs: Log[]; blockNumber: bigint }
+  >();
+  const tags = { safe: 0n, finalized: 0n };
+  let head = 100n;
   const mempool = new Set<Hash>();
   const replacements = new Map<Hash, Hash>();
   const writes: FakeEvmChain["writes"] = [];
 
-  const transferLog = (hash: Hash, transfer: FakeTransfer, logIndex: number): Log => ({
+  const transferLog = (
+    hash: Hash,
+    transfer: FakeTransfer,
+    logIndex: number,
+    blockNumber: bigint,
+  ): Log => ({
     address: transfer.asset,
     topics: encodeEventTopics({
       abi: erc20Abi,
@@ -52,7 +68,7 @@ export function createFakeEvmChain(): FakeEvmChain {
     }),
     data: encodeAbiParameters([{ type: "uint256" }], [transfer.amount]),
     blockHash: ZERO_HASH,
-    blockNumber: 1n,
+    blockNumber,
     transactionHash: hash,
     transactionIndex: 0,
     logIndex,
@@ -60,9 +76,12 @@ export function createFakeEvmChain(): FakeEvmChain {
   });
 
   const mine: FakeEvmChain["mine"] = (hash, transfers, status = "success") => {
+    head += 1n;
+    const blockNumber = head;
     receipts.set(hash, {
       status,
-      logs: transfers.map((transfer, index) => transferLog(hash, transfer, index)),
+      logs: transfers.map((transfer, index) => transferLog(hash, transfer, index, blockNumber)),
+      blockNumber,
     });
     mempool.delete(hash);
   };
@@ -81,6 +100,12 @@ export function createFakeEvmChain(): FakeEvmChain {
           throw new TransactionNotFoundError({ hash });
         }
         return { hash };
+      },
+      async getBlockNumber() {
+        return head;
+      },
+      async getBlock({ blockTag }) {
+        return { number: tags[blockTag] };
       },
       async waitForTransactionReceipt({ hash, onReplaced }) {
         const replacement = replacements.get(hash);
@@ -108,6 +133,13 @@ export function createFakeEvmChain(): FakeEvmChain {
       mempool.add(hash);
     },
     mine,
+    advance(blocks) {
+      head += BigInt(blocks);
+    },
+    tags,
+    blockOf(hash) {
+      return receipts.get(hash)!.blockNumber;
+    },
     replace(hash, replacement, transfers) {
       replacements.set(hash, replacement);
       mine(replacement, transfers);

@@ -1,15 +1,11 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import type { TokenKeys } from "./operationToken";
 import type { DestinationTerms } from "./types";
 
 const KEY_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 const EXPIRY_PATTERN = /^[1-9]\d{0,11}$/;
 
-export interface TokenKeys {
-  /** Secrets by key id. A key must stay here while any token issued with it is unexpired. */
-  keys: Record<string, string | Uint8Array>;
-  /** Key id used for newly issued tokens. */
-  activeKeyId: string;
-}
+export type { TokenKeys } from "./operationToken";
 
 /** What an operation token binds: the deposit instrument, the resource and the destination terms. */
 export interface TokenInput {

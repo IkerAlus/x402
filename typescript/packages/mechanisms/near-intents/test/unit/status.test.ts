@@ -5,7 +5,7 @@ import {
   ERROR_PAYMENT_FAILED,
 } from "../../src/errors";
 import { createOneClickClient } from "../../src/oneclick/client";
-import { outcomeOf } from "../../src/oneclick/status";
+import { deliveryOutcome, outcomeOf } from "../../src/oneclick/status";
 import type { StatusResponse } from "../../src/oneclick/client";
 import { createFakeOneClick } from "./fixtures/oneclick.fixture";
 
@@ -95,5 +95,54 @@ describe("outcomeOf", () => {
     expect(outcomeOf(await statusAfter("FAILED"), TX)).toEqual(
       failed("FAILED", ERROR_PAYMENT_FAILED),
     );
+  });
+});
+
+describe("deliveryOutcome", () => {
+  it("is pending on non-terminal statuses and on statuses 1Click does not document", async () => {
+    const statuses = ["KNOWN_DEPOSIT_TX", "PENDING_DEPOSIT", "INCOMPLETE_DEPOSIT", "PROCESSING"];
+    for (const status of [...statuses, "SOMETHING_NEW", ""]) {
+      expect(deliveryOutcome(await statusAfter(status))).toEqual({ kind: "pending", status });
+    }
+  });
+
+  it("treats refunds, failures and compliance holds as terminal, with the refund address", async () => {
+    for (const status of ["REFUNDED", "FAILED", "KYT_BLOCKED"]) {
+      expect(deliveryOutcome(await statusAfter(status))).toEqual({
+        kind: "failed",
+        status,
+        refundTo: "0xRefund",
+      });
+    }
+  });
+
+  it("counts SUCCESS as delivered only with a positive amount out and an intent hash", async () => {
+    expect(deliveryOutcome(await statusAfter("SUCCESS"))).toEqual({
+      kind: "delivered",
+      destinationTxHash: expect.stringMatching(/^0xdest/),
+    });
+    const withoutDeliveryHash = await statusAfter("SUCCESS", { destinationChainTxHashes: [] });
+    expect(deliveryOutcome(withoutDeliveryHash)).toEqual({ kind: "delivered" });
+  });
+
+  it("keeps a SUCCESS without that evidence pending, never failed", async () => {
+    const withoutEvidence: Record<string, unknown>[] = [
+      { amountOut: null, intentHashes: [], destinationChainTxHashes: [] },
+      { amountOut: null },
+      { amountOut: "" },
+      { amountOut: "0" },
+      { amountOut: "-5" },
+      { amountOut: "1e6" },
+      { intentHashes: [] },
+      { intentHashes: [""] },
+      { intentHashes: null },
+      { amountOut: null, destinationChainTxHashes: [] },
+    ];
+    for (const swapDetails of withoutEvidence) {
+      expect(deliveryOutcome(await statusAfter("SUCCESS", swapDetails))).toEqual({
+        kind: "pending",
+        status: "SUCCESS",
+      });
+    }
   });
 });

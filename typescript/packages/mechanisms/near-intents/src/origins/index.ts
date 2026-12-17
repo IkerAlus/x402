@@ -27,6 +27,32 @@ export type DepositReading =
   | { state: "confirmed-no-match" }
   | { state: "confirmed"; payer: string };
 
+/** A quoted instrument and what one transfer must bring to it. */
+export interface TransferTarget {
+  /** CAIP-2 origin network. */
+  network: string;
+  /** The deposit address. */
+  payTo: string;
+  depositMemo?: string;
+  /** Asset in the origin network's x402 identifier. */
+  asset: string;
+  /** Base units of `asset` one transfer must reach. */
+  amount: string;
+}
+
+/**
+ * What the facilitator learns about a presented transaction, in the terms of the
+ * `transaction-proof` settle steps. The first four states are rejections, `included` is not
+ * yet final, and `final` may proceed. `payer` is the account the transfer debits.
+ */
+export type TransferReading =
+  | { state: "not_found" }
+  | { state: "failed" }
+  | { state: "no_transfer" }
+  | { state: "insufficient" }
+  | { state: "included"; payer: string }
+  | { state: "final"; payer: string };
+
 /**
  * Origin-network behaviour of this method, keyed by CAIP-2 namespace. `readDeposit` serves
  * the facilitator, `sendDeposit` the client; a deployment supplies what its role needs.
@@ -56,6 +82,34 @@ export interface OriginAdapter {
    * @returns `true` when well-formed
    */
   isTxHash(hash: string): boolean;
+
+  /**
+   * Canonical encoding of an address or asset identifier, as binding objects and consumption
+   * keys use it.
+   *
+   * @param address - Address or asset identifier as presented
+   * @returns The canonical encoding
+   */
+  canonicalAddress(address: string): string;
+
+  /**
+   * Canonical encoding of a transaction identifier.
+   *
+   * @param transactionId - Transaction identifier as presented
+   * @returns The canonical encoding
+   */
+  canonicalTransactionId(transactionId: string): string;
+
+  /**
+   * Reads whether the transaction succeeded and carries one transfer of at least the target's
+   * amount of its asset to its instrument, and whether it is final under the adapter's policy.
+   * `transactionId` must already satisfy `isTxHash`.
+   *
+   * @param target - Instrument, asset and amount
+   * @param transactionId - Transaction to read
+   * @returns The reading
+   */
+  readTransfer?(target: TransferTarget, transactionId: string): Promise<TransferReading>;
 
   /**
    * Reads whether `txHash` is a confirmed transfer of the target's asset to its instrument.

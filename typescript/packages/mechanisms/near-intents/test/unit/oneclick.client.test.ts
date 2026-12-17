@@ -150,3 +150,24 @@ describe("1Click client", () => {
     await expect(garbage.tokens()).rejects.toThrow(/unexpected shape/);
   });
 });
+
+describe("1Click client base URL", () => {
+  it("keeps a path prefix, with or without a trailing slash", async () => {
+    const urls: string[] = [];
+    const fetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input));
+      const status = String(input).includes("/v0/status") ? 404 : 200;
+      return new Response("[]", { status, headers: { "content-type": "application/json" } });
+    }) as typeof globalThis.fetch;
+    const bases = ["https://proxy.example.com/1click", "https://proxy.example.com/1click//"];
+    for (const baseUrl of bases) {
+      await createOneClickClient({ fetch, baseUrl }).tokens();
+    }
+    await createOneClickClient({ fetch, baseUrl: bases[0] }).status("0xdeposit", "777");
+    expect(urls).toEqual([
+      "https://proxy.example.com/1click/v0/tokens",
+      "https://proxy.example.com/1click/v0/tokens",
+      "https://proxy.example.com/1click/v0/status?depositAddress=0xdeposit&depositMemo=777",
+    ]);
+  });
+});

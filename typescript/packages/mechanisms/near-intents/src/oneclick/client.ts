@@ -96,6 +96,10 @@ const TransactionSchema = z.object({
 const SwapDetailsSchema = z.object({
   originChainTxHashes: z.array(TransactionSchema).default([]),
   destinationChainTxHashes: z.array(TransactionSchema).default([]),
+  intentHashes: z
+    .array(z.string())
+    .nullish()
+    .transform(value => value ?? []),
   amountIn: NullishString,
   amountOut: NullishString,
   depositedAmount: NullishString,
@@ -249,7 +253,8 @@ async function call(
   options: { body?: unknown; query?: Record<string, string>; timeoutMs?: number } = {},
 ): Promise<RawResponse> {
   const fetchFn = config.fetch ?? globalThis.fetch;
-  const url = new URL(path, config.baseUrl ?? ONE_CLICK_BASE_URL);
+  const base = (config.baseUrl ?? ONE_CLICK_BASE_URL).replace(/\/+$/, "");
+  const url = new URL(`${base}${path}`);
   for (const [key, value] of Object.entries(options.query ?? {})) {
     url.searchParams.set(key, value);
   }

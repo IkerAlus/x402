@@ -1,3 +1,5 @@
+import type { OperationTokenBinding } from "./operationToken";
+
 const HEX_HASH = /^(0x)?[0-9a-fA-F]+$/;
 
 /**
@@ -27,4 +29,19 @@ export function operationKey(
 ): string {
   const memo = depositMemo === undefined ? "" : `:${depositMemo}`;
   return `${network}:${depositAddress}${memo}`;
+}
+
+/**
+ * Consumption key of an instrument: `<network>:<payTo>[:<depositMemo>]`. It takes the
+ * instrument as the operation token binds it, so the token check and the claim use the same
+ * canonical values. An empty memo is no memo, as in the token's binding.
+ *
+ * @param instrument - The instrument members of the token binding
+ * @returns The consumption key
+ */
+export function consumptionKey(
+  instrument: Pick<OperationTokenBinding, "network" | "payTo" | "depositMemo">,
+): string {
+  const { network, payTo, depositMemo } = instrument;
+  return depositMemo ? `${network}:${payTo}:${depositMemo}` : `${network}:${payTo}`;
 }
